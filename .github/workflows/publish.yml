@@ -1,26 +1,19 @@
 name: Publish TEC SDK to npm
 
+# Publishes only on a manual dispatch — never on a merge to main, never on a PR.
+# Tests and the build run in ci.yml on every PR.
 on:
-  push:
-    branches: [main]
-    paths:
-      - 'src/**'
-      - 'package.json'
-      - '.github/workflows/publish.yml'
-  pull_request:
-    branches: [main]
-    paths:
-      - 'src/**'
-      - 'package.json'
-      - '.github/workflows/publish.yml'   # validate workflow changes on the PR itself
   workflow_dispatch:
 
 permissions:
   contents: read
-  # NOTE: npm provenance (--provenance + id-token) is intentionally NOT used —
-  # this source repo is PRIVATE, and npm provenance only supports PUBLIC source
-  # repos (422 "Unsupported source repository visibility: private"). Re-enable
-  # id-token: write + --provenance only if this repo is made public.
+  # Publishing uses npm Trusted Publishing (OIDC): no NPM_TOKEN. The publish job
+  # alone gets `id-token: write`, and only a manual run reaches it.
+  # On npmjs.com the package's Trusted Publisher must name this repository and
+  # this file, `publish.yml`, exactly.
+  #
+  # Merging to main does NOT publish. A release is a deliberate act: bump the
+  # version, merge, then run this workflow by hand.
 
 jobs:
   security-gate:
@@ -68,12 +61,15 @@ jobs:
     name: 🚀 Test & Publish
     runs-on: ubuntu-latest
     needs: security-gate
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '24'
           cache: 'npm'
           registry-url: 'https://registry.npmjs.org'
 
@@ -93,8 +89,11 @@ jobs:
       - name: Build SDK
         run: npm run build
 
+      # Trusted Publishing needs npm >= 11.5.1.
+      - name: npm for Trusted Publishing
+        run: npm install -g npm@^11.5.1 && npm --version
+
       - name: Publish to npm
-        if: github.event_name == 'push'
         run: |
           PUBLISHED=$(npm view @yasser172/tec-sdk version 2>/dev/null || echo "0.0.0")
           CURRENT=$(node -p "require('./package.json').version")
@@ -104,27 +103,18 @@ jobs:
           fi
           echo "📦 Publishing version $CURRENT..."
 
-          # Publish, and if it fails, say what the failure actually means.
-          #
-          # NPM_TOKEN expires — 2026-11-25 is the LONGEST npm will issue, not a
-          # date anyone chose, so this recurs by design. When it lapsed in
-          # August 2026 npm answered `E404`, and on a SCOPED package E404 means
-          # NOT AUTHENTICATED, not "no such package". An hour went into looking
-          # for a package that was never missing.
-          #
-          # The fix for that hour is not detecting sooner — CI already goes red
-          # in a minute. It is that the error should not send you the wrong way.
+          # Publish through npm Trusted Publishing (OIDC — no stored token).
+          # On a SCOPED package, E404 means NOT AUTHENTICATED, not "no such
+          # package": here that is a Trusted Publisher mismatch, not a token.
           if ! OUTPUT=$(npm publish --access public 2>&1); then
             echo "$OUTPUT"
-            if echo "$OUTPUT" | grep -qiE 'E404|404 Not Found'; then
+            if echo "$OUTPUT" | grep -qiE 'E404|404 Not Found|ENEEDAUTH'; then
               echo ""
-              echo "::error title=Read this before debugging::E404 on a SCOPED package means NOT AUTHENTICATED, not 'package missing'."
-              echo "  The package exists. NPM_TOKEN is expired, revoked, or absent."
-              echo "  Issue a new npm token and update the NPM_TOKEN repo secret."
+              echo "::error title=Read this before debugging::E404/ENEEDAUTH on a SCOPED package means NOT AUTHENTICATED, not 'package missing'."
+              echo "  Check the package's Trusted Publisher on npmjs.com: owner Yasira82, this repository, workflow file publish.yml."
+              echo "  Check this job still has 'id-token: write' and npm >= 11.5.1."
               echo "  Do NOT go looking for the package or re-check its name."
             fi
             exit 1
           fi
           echo "$OUTPUT"
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
