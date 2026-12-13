@@ -69,8 +69,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: '24'
-          cache: 'npm'
+          node-version: '22'
           registry-url: 'https://registry.npmjs.org'
 
       - name: Cache node_modules
@@ -95,7 +94,17 @@ jobs:
 
       - name: Publish to npm
         run: |
-          PUBLISHED=$(npm view @yasser172/tec-sdk version 2>/dev/null || echo "0.0.0")
+          # Only E404 (never published) counts as "not published". Any other failure
+          # (registry down, network) stops here — it is not a licence to publish.
+          if VIEW=$(npm view @yasser172/tec-sdk version 2>&1); then
+            PUBLISHED="$VIEW"
+          elif echo "$VIEW" | grep -qE 'E404|404 Not Found'; then
+            PUBLISHED="none"
+          else
+            echo "$VIEW"
+            echo "::error::npm view failed — cannot tell whether this version is already published. Not publishing."
+            exit 1
+          fi
           CURRENT=$(node -p "require('./package.json').version")
           if [ "$PUBLISHED" = "$CURRENT" ]; then
             echo "✅ Version $CURRENT already published — skipping"
